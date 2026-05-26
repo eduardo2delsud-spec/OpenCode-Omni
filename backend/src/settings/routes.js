@@ -4,14 +4,22 @@ import logger from '../lib/logger.js';
 
 const router = Router();
 
-router.get('/telegram', (req, res) => {
+router.get('/telegram', async (req, res) => {
   const db = getDb();
   const row = db.prepare("SELECT value FROM settings WHERE key = 'telegram_bot_token'").get();
   const hasToken = Boolean(row?.value);
+  let webhookActive = false;
+  if (hasToken) {
+    try {
+      const whRes = await fetch(`https://api.telegram.org/bot${row.value}/getWebhookInfo`);
+      const whData = await whRes.json();
+      webhookActive = whData.ok && Boolean(whData.result?.url);
+    } catch {}
+  }
   res.json({
     configured: hasToken,
     botUsername: process.env.TELEGRAM_BOT_USERNAME || null,
-    webhookActive: Boolean(process.env.TELEGRAM_WEBHOOK_URL),
+    webhookActive,
   });
 });
 
@@ -35,6 +43,33 @@ router.put('/telegram', async (req, res) => {
 
     process.env.TELEGRAM_BOT_TOKEN = token;
     process.env.TELEGRAM_BOT_USERNAME = testData.result?.username || '';
+
+    // Auto-configure webhook via ngrok or PUBLIC_URL
+    try {
+      let publicUrl = process.env.PUBLIC_URL;
+      if (!publicUrl) {
+        const ngrokRes = await fetch('http://ngrok:4040/api/tunnels');
+        const ngrokData = await ngrokRes.json();
+        publicUrl = ngrokData.tunnels?.[0]?.public_url;
+      }
+      if (publicUrl) {
+        const webhookUrl = `${publicUrl.replace(/\/+$/, '')}/telegram/webhook`;
+        const whRes = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: webhookUrl }),
+        });
+        const whData = await whRes.json();
+        if (whData.ok) {
+          process.env.TELEGRAM_WEBHOOK_URL = webhookUrl;
+          logger.info({ webhookUrl }, 'Webhook de Telegram configurado automáticamente');
+        } else {
+          logger.warn({ detail: whData.description }, 'Error configurando webhook');
+        }
+      }
+    } catch (e) {
+      logger.warn({ err: e.message }, 'No se pudo auto-configurar webhook (sin ngrok ni PUBLIC_URL)');
+    }
 
     logger.info({ username: testData.result?.username }, 'Telegram bot token actualizado');
 

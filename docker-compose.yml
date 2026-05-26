@@ -33,6 +33,7 @@ services:
       - OPENCODE_PROVIDER_URL=${OPENCODE_PROVIDER_URL:-http://host.docker.internal:3016/v1}
       - OPENCODE_PROVIDER_NAME=${OPENCODE_PROVIDER_NAME:-lallamaollama}
       - OPENCODE_MODEL=${OPENCODE_MODEL:-llama3.2:3b}
+      - PUBLIC_URL=${PUBLIC_URL}
       - TZ=${TZ:-America/Argentina/Buenos_Aires}
       - BACKEND_PORT=3021
     depends_on:

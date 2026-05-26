@@ -51,9 +51,43 @@ async function deleteWebhook() {
 function parseCommand(text) {
   if (!text) return null;
   const parts = text.trim().split(/\s+/);
-  const command = parts[0].toLowerCase();
-  const args = parts.slice(1);
-  return { command, args, fullText: text.trim() };
+  const first = parts[0].toLowerCase();
+  const isCommand = first.startsWith('/');
+  return {
+    command: isCommand ? first : null,
+    isCommand,
+    args: isCommand ? parts.slice(1) : parts,
+    fullText: text.trim(),
+  };
+}
+
+async function getOrCreateTelegramSession(chatId, title) {
+  const db = getDb();
+  const chatIdStr = String(chatId);
+  const row = db.prepare('SELECT session_id FROM telegram_sessions WHERE chat_id = ?').get(chatIdStr);
+
+  if (row) {
+    try {
+      const session = await opencode.getSession(row.session_id);
+      if (session?.id) return session.id;
+    } catch {
+      // session doesn't exist on opencode-core, create new one
+    }
+  }
+
+  const session = await opencode.createSession(title || `Telegram chat ${chatId}`);
+  if (!session?.id) throw new Error('No se pudo crear la sesión');
+
+  db.prepare(`
+    INSERT INTO telegram_sessions (chat_id, session_id, title, updated_at)
+    VALUES (?, ?, ?, datetime('now'))
+    ON CONFLICT(chat_id) DO UPDATE SET
+      session_id = excluded.session_id,
+      title = excluded.title,
+      updated_at = datetime('now')
+  `).run(chatIdStr, session.id, title || `Telegram chat ${chatId}`);
+
+  return session.id;
 }
 
 async function handleStart(chatId) {
@@ -63,15 +97,18 @@ async function handleStart(chatId) {
     'Controla OpenCode y programa tareas desde Telegram.',
     '',
     '*Comandos:*',
+    '`/session <mensaje>` — Chat con OpenCode (conversación persistente)',
+    '`/new` — Reinicia la conversación',
+    '`/shell <cmd>` — Ejecutar comando shell',
     '`/task <prompt> | <cron>` — Crear tarea programada',
     '`/tasks` — Listar tareas activas',
     '`/cancel <id>` — Deshabilitar tarea',
     '`/delete <id>` — Eliminar tarea',
     '`/status` — Estado del sistema',
-    '`/shell <cmd>` — Ejecutar comando shell',
-    '`/session <prompt>` — Chat directo con OpenCode',
     '',
     '`/learn <búsqueda>` — Consultar lecciones aprendidas',
+    '',
+    '*Tip:* mandá cualquier texto sin `/` para seguir la conversación.',
     '',
     '*Ejemplo:*',
     '`/task Scrapear precios de Amazon | 0 9 * * *`',
@@ -215,9 +252,8 @@ async function handleShell(chatId, args) {
   await sendMessage(chatId, `⚙️ Ejecutando: \`${command}\``);
 
   try {
-    const session = await opencode.createSession('Shell: ' + command.substring(0, 30));
-    const result = await opencode.executeShell(session.id, command);
-    await opencode.deleteSession(session.id);
+    const sessionId = await getOrCreateTelegramSession(chatId, 'Shell: ' + command.substring(0, 30));
+    const result = await opencode.executeShell(sessionId, command);
 
     const text = result?.parts?.[0]?.text || 'Comando ejecutado (sin salida)';
     const truncated = text.length > 4000 ? text.substring(0, 3997) + '...' : text;
@@ -228,14 +264,14 @@ async function handleShell(chatId, args) {
 }
 
 async function handleSession(chatId, args) {
-  if (args.length === 0) return sendMessage(chatId, 'Usa: `/session <prompt>`');
+  const prompt = args.join(' ').trim();
+  if (!prompt) return sendMessage(chatId, 'Usa: `/session <mensaje>`');
 
-  const prompt = args.join(' ');
   await sendMessage(chatId, `🤖 Procesando...`);
 
   try {
-    const session = await opencode.createSession('Telegram: ' + prompt.substring(0, 30));
-    const result = await opencode.sendMessage(session.id, prompt);
+    const sessionId = await getOrCreateTelegramSession(chatId, 'Telegram: ' + prompt.substring(0, 30));
+    const result = await opencode.sendMessage(sessionId, prompt);
 
     const text = result?.parts?.[0]?.text || 'Sin respuesta';
     const truncated = text.length > 4000 ? text.substring(0, 3997) + '...' : text;
@@ -243,6 +279,12 @@ async function handleSession(chatId, args) {
   } catch (err) {
     await sendMessage(chatId, `❌ Error: ${err.message}`);
   }
+}
+
+async function handleNew(chatId) {
+  const db = getDb();
+  db.prepare('DELETE FROM telegram_sessions WHERE chat_id = ?').run(String(chatId));
+  await sendMessage(chatId, '🆕 Conversación reiniciada. ¿En qué puedo ayudarte?');
 }
 
 async function handleLearn(chatId, args) {
@@ -270,9 +312,9 @@ async function handlePhoto(chatId, photo, caption) {
     const { buffer, mimeType } = await downloadTelegramPhoto(fileId);
     const base64 = buffer.toString('base64');
 
-    const session = await opencode.createSession('Telegram photo');
+    const sessionId = await getOrCreateTelegramSession(chatId, 'Telegram photo');
     const prompt = caption || 'Describe esta imagen en detalle.';
-    const result = await sendImageMessage(session.id, prompt, base64, mimeType);
+    const result = await sendImageMessage(sessionId, prompt, base64, mimeType);
 
     const text = result?.parts?.[0]?.text || 'No pude analizar la imagen.';
     const truncated = text.length > 4000 ? text.substring(0, 3997) + '...' : text;
@@ -299,27 +341,32 @@ export async function handleUpdate(update) {
       const parsed = parseCommand(update.message.text);
       if (!parsed) return;
 
-      const commandName = parsed.command;
-      const commandArg = parsed.args.join(' ').substring(0, 100);
-      emitEvent('telegram.command', { command: commandName, chatId, args: commandArg });
-      recordAction('telegram_command', `/${commandName} desde chat ${chatId}`, {
-        command: commandName,
-        chatId,
-        args: commandArg,
-      });
+      if (parsed.isCommand) {
+        const commandArg = parsed.args.join(' ').substring(0, 100);
+        emitEvent('telegram.command', { command: parsed.command, chatId, args: commandArg });
+        recordAction('telegram_command', `${parsed.command} desde chat ${chatId}`, {
+          command: parsed.command,
+          chatId,
+          args: commandArg,
+        });
 
-      switch (commandName) {
-        case '/start': return handleStart(chatId);
-        case '/task': return handleTask(chatId, parsed.args);
-        case '/tasks': return handleListTasks(chatId);
-        case '/cancel': return handleCancel(chatId, parsed.args);
-        case '/delete': return handleDelete(chatId, parsed.args);
-        case '/status': return handleStatus(chatId);
-        case '/shell': return handleShell(chatId, parsed.args);
-        case '/session': return handleSession(chatId, parsed.args);
-        case '/learn': return handleLearn(chatId, parsed.args);
-        default: return sendMessage(chatId, `Comando no reconocido: ${parsed.command}. Usa /start`);
+        switch (parsed.command) {
+          case '/start': return handleStart(chatId);
+          case '/task': return handleTask(chatId, parsed.args);
+          case '/tasks': return handleListTasks(chatId);
+          case '/cancel': return handleCancel(chatId, parsed.args);
+          case '/delete': return handleDelete(chatId, parsed.args);
+          case '/status': return handleStatus(chatId);
+          case '/shell': return handleShell(chatId, parsed.args);
+          case '/session': return handleSession(chatId, parsed.args);
+          case '/new': return handleNew(chatId);
+          case '/learn': return handleLearn(chatId, parsed.args);
+          default: return sendMessage(chatId, `Comando no reconocido: ${parsed.command}. Usa /start`);
+        }
       }
+
+      // Non-command text → reuses the persisted session
+      return handleSession(chatId, [parsed.fullText]);
     }
 
     if (update.message?.photo) {

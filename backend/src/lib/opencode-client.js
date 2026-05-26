@@ -36,8 +36,7 @@ export async function health() {
 export async function createSession(title, agent, providerID, modelID) {
   const body = { title: title || 'Omni Task' };
   if (agent) body.agent = agent;
-  if (providerID) body.providerID = providerID;
-  if (modelID) body.modelID = modelID;
+  if (providerID || modelID) body.model = { id: modelID, providerID };
   const { data } = await client.post('/session', body);
   return data;
 }
@@ -47,8 +46,7 @@ export async function sendMessage(sessionId, text, agent, providerID, modelID) {
     parts: [{ type: 'text', text }],
   };
   if (agent) body.agent = agent;
-  if (providerID) body.providerID = providerID;
-  if (modelID) body.modelID = modelID;
+  if (providerID || modelID) body.model = { id: modelID, providerID };
   const { data } = await client.post(`/session/${sessionId}/message`, body);
   return data;
 }

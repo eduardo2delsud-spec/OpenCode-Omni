@@ -173,7 +173,11 @@ router.patch('/session/:id', async (req, res) => {
   chatStore.saveSession(sessionId, title, agent, modelID, providerID);
 
   try {
-    const result = await opencode.updateSession(sessionId, { title, agent, providerID, modelID });
+    const updates = {};
+    if (title) updates.title = title;
+    if (agent) updates.agent = agent;
+    if (providerID || modelID) updates.model = { id: modelID, providerID };
+    const result = await opencode.updateSession(sessionId, updates);
     return res.json(result);
   } catch {
     const local = chatStore.getLocalSession(sessionId);

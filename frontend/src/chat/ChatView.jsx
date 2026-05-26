@@ -29,10 +29,10 @@ export default function ChatView() {
   const [activeId, setActiveId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
-  const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [streamingText, setStreamingText] = useState('');
+  const [messageQueue, setMessageQueue] = useState([]);
+  const [processing, setProcessing] = useState(false);
   const [showCommands, setShowCommands] = useState(false);
   const [filteredCommands, setFilteredCommands] = useState([]);
   const [cmdIndex, setCmdIndex] = useState(0);
@@ -72,7 +72,7 @@ export default function ChatView() {
       })
       .catch(() => {});
   }, []);
-  useEffect(() => { scrollToBottom(); }, [messages, streamingText]);
+  useEffect(() => { scrollToBottom(); }, [messages]);
   useEffect(() => { inputRef.current?.focus(); }, [activeId]);
 
   useEffect(() => {
@@ -106,7 +106,8 @@ export default function ChatView() {
 
   async function selectSession(id) {
     setActiveId(id);
-    setStreamingText('');
+    setMessageQueue([]);
+    setProcessing(false);
     const session = sessions.find(s => s.id === id);
     if (session) {
       setSelectedAgent(session.agent || 'build');
@@ -141,7 +142,6 @@ export default function ChatView() {
 
     switch (cmd) {
       case 'help':
-        setStreamingText('');
         setMessages(prev => [...prev, {
           info: { role: 'assistant' },
           parts: [{ type: 'text', text: formatHelpText() }],
@@ -150,17 +150,15 @@ export default function ChatView() {
 
       case 'new':
       case 'clear':
-        setStreamingText('');
         setShowNewSessionDialog(true);
         return;
 
       case 'models':
-        setStreamingText('');
         try {
           const data = await api.opencode.configProviders();
           let text = '**Modelos disponibles**\n\n';
           if (data?.providers?.length > 0) {
-            for (const p of config.providers) {
+            for (const p of data.providers) {
               text += `*${p.name || p.id}*\n`;
               if (p.models?.length > 0) {
                 for (const m of p.models) {
@@ -187,7 +185,6 @@ export default function ChatView() {
         return;
 
       case 'agents':
-        setStreamingText('');
         try {
           const list = await api.opencode.agents();
           let text = '**Agentes disponibles**\n\n';
@@ -216,7 +213,6 @@ export default function ChatView() {
       case 'compact':
       case 'summarize':
         const compactResult = await api.opencode.summarizeSession(activeId);
-        setStreamingText('');
         setMessages(prev => [...prev, {
           info: { role: 'assistant' },
           parts: compactResult?.parts || [{ type: 'text', text: '✅ Sesión compactada' }],
@@ -225,7 +221,6 @@ export default function ChatView() {
 
       default:
         const fwdResult = await api.opencode.sendCommand(activeId, cmd, args);
-        setStreamingText('');
         setMessages(prev => [...prev, {
           info: { role: 'assistant' },
           parts: fwdResult?.parts || [{ type: 'text', text: fwdResult?.text || `Comando /${cmd} ejecutado` }],
@@ -241,7 +236,8 @@ export default function ChatView() {
       if (activeId === sessionId) {
         setActiveId(null);
         setMessages([]);
-        setStreamingText('');
+        setMessageQueue([]);
+        setProcessing(false);
         setSelectedAgent('build');
         setSelectedProvider('');
         setSelectedModel('');
@@ -249,53 +245,152 @@ export default function ChatView() {
     } catch {}
   }
 
-  async function handleSend(e) {
-    e.preventDefault();
-    const text = input.trim();
-    if (!text || !activeId || sending) return;
-    setInput('');
-    setShowCommands(false);
-    setSending(true);
+  const CLIENT_COMMANDS = ['help', 'new', 'clear', 'thinking', 'details', 'export', 'editor', 'themes', 'share', 'unshare', 'undo', 'redo', 'sessions', 'init', 'connect', 'exit', 'quit', 'q'];
 
-    if (!text.startsWith('/')) {
-      setMessages(prev => [...prev, {
-        info: { role: 'user' },
-        parts: [{ type: 'text', text }],
-      }]);
-    }
+  async function queueMessage(text, type) {
+    const _id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const msgObj = {
+      _id,
+      _status: 'pending',
+      info: { role: 'user' },
+      parts: [{ type: 'text', text }],
+    };
+    setMessages(prev => [...prev, msgObj]);
+    setMessageQueue(prev => [...prev, { _id, text, type }]);
+  }
 
-    setStreamingText(text.startsWith('/') ? '' : 'OpenCode está pensando...');
+  useEffect(() => {
+    if (processing || messageQueue.length === 0 || !activeId) return;
+    processNextMessage();
+  }, [messageQueue, processing, activeId]);
+
+  async function processNextMessage() {
+    const item = messageQueue[0];
+    if (!item) return;
+    setProcessing(true);
+
+    setMessages(prev => prev.map(m =>
+      m._id === item._id ? { ...m, _status: 'processing' } : m
+    ));
 
     try {
-      if (text.startsWith('/')) {
-        await handleSlashCommand(text.slice(1).trim());
-      } else if (text.startsWith('!')) {
-        setStreamingText('');
-        const shellCmd = text.slice(1).trim();
-        if (!shellCmd) throw new Error('Comando vacío');
-        const result = await api.opencode.sendShell(activeId, shellCmd);
-        setMessages(prev => [...prev, {
-          info: { role: 'assistant' },
-          parts: result?.parts || [{ type: 'text', text: result?.text || '✅ Ejecutado' }],
-        }]);
+      let result;
+      if (item.type === 'shell') {
+        result = await api.opencode.sendShell(activeId, item.text.replace(/^!/, '').trim());
+      } else if (item.type === 'command') {
+        const tokens = item.text.replace(/^\//, '').trim().split(/\s+/);
+        const cmd = tokens[0].toLowerCase();
+        const args = tokens.slice(1).join(' ');
+        if (cmd === 'compact' || cmd === 'summarize') {
+          result = await api.opencode.summarizeSession(activeId);
+        } else if (cmd === 'models') {
+          const data = await api.opencode.configProviders();
+          let modelText = '**Modelos disponibles**\n\n';
+          if (data?.providers?.length > 0) {
+            for (const p of data.providers) {
+              modelText += `*${p.name || p.id}*\n`;
+              if (p.models?.length > 0) {
+                for (const m of p.models) {
+                  modelText += `  • \`${m.id}\`${m.name ? ` (${m.name})` : ''}\n`;
+                }
+              } else {
+                modelText += '  _Sin modelos_\n';
+              }
+              modelText += '\n';
+            }
+          } else {
+            modelText += 'No hay proveedores configurados.\nUsa `/connect` para añadir uno.';
+          }
+          setMessages(prev => [...prev, {
+            info: { role: 'assistant' },
+            parts: [{ type: 'text', text: modelText }],
+          }]);
+          setMessages(prev => prev.map(m =>
+            m._id === item._id ? { ...m, _status: 'complete' } : m
+          ));
+          setMessageQueue(prev => prev.slice(1));
+          setProcessing(false);
+          return;
+        } else if (cmd === 'agents') {
+          const list = await api.opencode.agents();
+          let agentText = '**Agentes disponibles**\n\n';
+          if (Array.isArray(list) && list.length > 0) {
+            for (const a of list) {
+              agentText += `• **${a.name || a.id}**`;
+              if (a.description) agentText += ` — ${a.description}`;
+              if (a.mode) agentText += ` (_${a.mode}_)`;
+              agentText += '\n';
+            }
+          } else {
+            agentText += 'No hay agentes configurados. Usa `opencode agent create` para crear uno.';
+          }
+          setMessages(prev => [...prev, {
+            info: { role: 'assistant' },
+            parts: [{ type: 'text', text: agentText }],
+          }]);
+          setMessages(prev => prev.map(m =>
+            m._id === item._id ? { ...m, _status: 'complete' } : m
+          ));
+          setMessageQueue(prev => prev.slice(1));
+          setProcessing(false);
+          return;
+        } else {
+          result = await api.opencode.sendCommand(activeId, cmd, args);
+        }
       } else {
-        const result = await api.opencode.sendMessage(activeId, text, selectedAgent, selectedProvider, selectedModel);
-        if (result?.agent) setSelectedAgent(result.agent);
-        setStreamingText('');
-        setMessages(prev => [...prev, {
-          info: { role: 'assistant' },
-          parts: result?.parts || [{ type: 'text', text: result?.text || 'Sin respuesta' }],
-        }]);
+        result = await api.opencode.sendMessage(activeId, item.text, selectedAgent, selectedProvider, selectedModel);
       }
+
+      const parts = result?.parts || [{ type: 'text', text: result?.text || 'Sin respuesta' }];
+      if (item.type !== 'command' && result?.agent) setSelectedAgent(result.agent);
+
+      setMessages(prev => [...prev, {
+        info: { role: 'assistant' },
+        parts,
+      }]);
+      setMessages(prev => prev.map(m =>
+        m._id === item._id ? { ...m, _status: 'complete' } : m
+      ));
     } catch (err) {
-      setStreamingText('');
       setMessages(prev => [...prev, {
         info: { role: 'assistant' },
         parts: [{ type: 'text', text: `❌ Error: ${err.message}` }],
       }]);
+      setMessages(prev => prev.map(m =>
+        m._id === item._id ? { ...m, _status: 'error', _error: err.message } : m
+      ));
     } finally {
-      setSending(false);
+      setMessageQueue(prev => prev.slice(1));
+      setProcessing(false);
     }
+  }
+
+  async function handleSend(e) {
+    e.preventDefault();
+    const text = input.trim();
+    if (!text || !activeId) return;
+    setInput('');
+    setShowCommands(false);
+
+    if (text.startsWith('/')) {
+      const cmdText = text.slice(1).trim();
+      const tokens = cmdText.split(/\s+/);
+      const cmd = tokens[0].toLowerCase();
+
+      if (CLIENT_COMMANDS.includes(cmd)) {
+        await handleSlashCommand(cmdText);
+        return;
+      }
+      await queueMessage(text, 'command');
+      return;
+    }
+
+    if (text.startsWith('!')) {
+      await queueMessage(text, 'shell');
+      return;
+    }
+
+    await queueMessage(text, 'message');
   }
 
   const selectStyle = {
@@ -539,7 +634,7 @@ export default function ChatView() {
             }}>
               {messages.map((msg, idx) => (
                 <div
-                  key={idx}
+                  key={msg._id || idx}
                   style={{
                     display: 'flex',
                     justifyContent: msg.info?.role === 'user' ? 'flex-end' : 'flex-start',
@@ -561,6 +656,36 @@ export default function ChatView() {
                       lineHeight: '1.6',
                     }}
                   >
+                    {msg._status && msg._status !== 'complete' && (
+                      <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        marginBottom: '6px',
+                        fontSize: '0.75rem',
+                        fontWeight: 600,
+                        color: msg._status === 'processing'
+                          ? '#fbbf24'
+                          : msg._status === 'error'
+                            ? '#f87171'
+                            : '#94a3b8',
+                      }}>
+                        <span style={{
+                          width: '6px',
+                          height: '6px',
+                          borderRadius: '50%',
+                          background: msg._status === 'processing'
+                            ? '#fbbf24'
+                            : msg._status === 'error'
+                              ? '#f87171'
+                              : '#94a3b8',
+                          animation: msg._status === 'pending' ? 'none' : 'pulse 1s infinite',
+                        }} />
+                        {msg._status === 'pending' && '⏳ Pendiente'}
+                        {msg._status === 'processing' && '🔄 Procesando...'}
+                        {msg._status === 'error' && `❌ Error: ${msg._error || ''}`}
+                      </div>
+                    )}
                     <div className="markdown">
                       {msg.parts?.map((p, j) => {
                         if (p.type === 'text') {
@@ -588,23 +713,26 @@ export default function ChatView() {
                 </div>
               ))}
 
-              {streamingText && (
-                <div style={{ display: 'flex' }}>
-                  <div
-                    style={{
-                      maxWidth: '70%',
-                      padding: `${spacing.lg}`,
-                      borderRadius: '12px',
-                      background: glassmorphism.glassElevated.background,
-                      border: `1px solid ${colors.border.light}`,
-                      color: colors.text.primary,
-                      fontSize: '0.95rem',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: spacing.md }}>
-                      <div className="animate-pulse">●</div>
-                      {streamingText}
-                    </div>
+              {messageQueue.length > 0 && messageQueue.some(item => item._id !== messages[messages.length - 1]?._id) && (
+                <div style={{
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  opacity: 0.7,
+                }}>
+                  <div style={{
+                    maxWidth: '70%',
+                    padding: `${spacing.md} ${spacing.lg}`,
+                    borderRadius: '12px',
+                    background: glassmorphism.glassSubtle.background,
+                    border: `1px solid ${colors.border.light}`,
+                    color: colors.text.tertiary,
+                    fontSize: '0.85rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: spacing.sm,
+                  }}>
+                    <span>📤</span>
+                    <span>{messageQueue.length} mensaje{messageQueue.length !== 1 ? 's' : ''} en cola</span>
                   </div>
                 </div>
               )}
@@ -669,7 +797,6 @@ export default function ChatView() {
                     setInput(e.target.value);
                     updateCommandFilter(e.target.value);
                   }}
-                  disabled={sending}
                   style={{
                     flex: 1,
                     padding: `${spacing.md} ${spacing.lg}`,
@@ -688,10 +815,10 @@ export default function ChatView() {
                 />
                 <GlassButton
                   variant="primary"
-                  disabled={sending || !input.trim()}
+                  disabled={!activeId || !input.trim()}
                   onClick={handleSend}
                 >
-                  {sending ? '📤 Enviando...' : '📤 Enviar'}
+                  📤 Enviar
                 </GlassButton>
               </form>
             </div>
@@ -774,6 +901,8 @@ export default function ChatView() {
                   );
                   setSessions(prev => [newS, ...prev]);
                   setActiveId(newS.id);
+                  setMessageQueue([]);
+                  setProcessing(false);
                   setSelectedAgent(newDialogAgent || 'build');
                   setSelectedProvider(newDialogProvider);
                   setSelectedModel(newDialogModel);

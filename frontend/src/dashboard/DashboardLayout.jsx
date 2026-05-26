@@ -64,6 +64,7 @@ export default function DashboardLayout() {
     { to: '/memory', label: 'Memoria', icon: '🧠' },
     { to: '/vision', label: 'Documentos', icon: '📄' },
     { to: '/history', label: 'Historial', icon: '📜' },
+    { to: '/video', label: 'Video', icon: '🎬' },
   ];
 
   return (

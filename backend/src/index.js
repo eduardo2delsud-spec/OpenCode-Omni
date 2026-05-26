@@ -22,6 +22,7 @@ import hooksRouter from './hooks/routes.js';
 import memoryRouter from './memory/routes.js';
 import visionRouter from './vision/routes.js';
 import settingsRouter from './settings/routes.js';
+import videoRouter from './video/routes.js';
 
 const app = express();
 const PORT = parseInt(process.env.BACKEND_PORT || '3021');
@@ -48,6 +49,7 @@ app.use('/api/hooks', express.json(), authenticate, hooksRouter);
 app.use('/api/memory', express.json(), authenticate, memoryRouter);
 app.use('/api/vision', express.json(), authenticate, visionRouter);
 app.use('/api/settings', express.json(), authenticate, settingsRouter);
+app.use('/api/video', express.json(), authenticate, videoRouter);
 
 app.get('/api/health', async (req, res) => {
   let ocStatus = 'disconnected';

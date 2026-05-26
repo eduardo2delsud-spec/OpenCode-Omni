@@ -147,10 +147,10 @@ export const api = {
     sessions() {
       return request('/api/opencode/sessions');
     },
-    createSession(title) {
+    createSession(title, agent, providerID, modelID) {
       return request('/api/opencode/session', {
         method: 'POST',
-        body: JSON.stringify({ title }),
+        body: JSON.stringify({ title, agent, providerID, modelID }),
       });
     },
     getSession(id) {
@@ -159,10 +159,10 @@ export const api = {
     deleteSession(id) {
       return request(`/api/opencode/session/${id}`, { method: 'DELETE' });
     },
-    sendMessage(sessionId, text, agent) {
+    sendMessage(sessionId, text, agent, providerID, modelID) {
       return request(`/api/opencode/session/${sessionId}/message`, {
         method: 'POST',
-        body: JSON.stringify({ text, agent }),
+        body: JSON.stringify({ text, agent, providerID, modelID }),
       });
     },
     getMessages(sessionId, limit = 10) {
@@ -193,6 +193,44 @@ export const api = {
     },
     getConfig() {
       return request('/api/opencode/config');
+    },
+    configProviders() {
+      return request('/api/opencode/config/providers');
+    },
+    agents() {
+      return request('/api/opencode/agents');
+    },
+    updateSession(sessionId, data) {
+      return request(`/api/opencode/session/${sessionId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      });
+    },
+  },
+  video: {
+    render(data) {
+      return request('/api/video/render', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+    },
+    renders() {
+      return request('/api/video/renders');
+    },
+    getRender(id) {
+      return request(`/api/video/renders/${id}`);
+    },
+    deleteRender(id) {
+      return request(`/api/video/renders/${id}`, { method: 'DELETE' });
+    },
+    compositions() {
+      return request('/api/video/compositions');
+    },
+    downloadUrl(id) {
+      return `${import.meta.env.VITE_API_URL || 'http://localhost:3021'}/api/video/download/${id}`;
+    },
+    previewUrl(id) {
+      return `${import.meta.env.VITE_API_URL || 'http://localhost:3021'}/api/video/preview/${id}`;
     },
   },
 };

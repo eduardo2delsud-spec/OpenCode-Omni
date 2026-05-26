@@ -7,6 +7,7 @@ const BUILTIN_COMMANDS = [
   { name: 'help', description: 'Muestra esta ayuda', aliases: [] },
   { name: 'new', description: 'Inicia una nueva sesión', aliases: ['clear'] },
   { name: 'models', description: 'Lista los modelos disponibles', aliases: [] },
+  { name: 'agents', description: 'Lista los agentes disponibles', aliases: [] },
   { name: 'compact', description: 'Compacta la sesión para reducir contexto', aliases: ['summarize'] },
   { name: 'sessions', description: 'Lista y cambia entre sesiones', aliases: ['resume', 'continue'] },
   { name: 'undo', description: 'Deshace el último mensaje', aliases: [] },
@@ -36,6 +37,15 @@ export default function ChatView() {
   const [filteredCommands, setFilteredCommands] = useState([]);
   const [cmdIndex, setCmdIndex] = useState(0);
   const [allCommands, setAllCommands] = useState(BUILTIN_COMMANDS);
+  const [agentsList, setAgentsList] = useState([]);
+  const [providers, setProviders] = useState([]);
+  const [selectedAgent, setSelectedAgent] = useState('build');
+  const [selectedProvider, setSelectedProvider] = useState('');
+  const [selectedModel, setSelectedModel] = useState('');
+  const [showNewSessionDialog, setShowNewSessionDialog] = useState(false);
+  const [newDialogAgent, setNewDialogAgent] = useState('build');
+  const [newDialogProvider, setNewDialogProvider] = useState('');
+  const [newDialogModel, setNewDialogModel] = useState('');
   const chatEnd = useRef(null);
   const inputRef = useRef(null);
 
@@ -43,7 +53,25 @@ export default function ChatView() {
     chatEnd.current?.scrollIntoView({ behavior: 'smooth' });
   }, []);
 
-  useEffect(() => { loadSessions(); }, []);
+  useEffect(() => {
+    loadSessions();
+    api.opencode.agents()
+      .then(list => { if (Array.isArray(list)) setAgentsList(list); })
+      .catch(() => {});
+    api.opencode.configProviders()
+      .then(data => {
+        if (data?.providers) {
+          const normalized = data.providers.map(p => ({
+            ...p,
+            models: p.models
+              ? Object.entries(p.models).map(([id, m]) => ({ id, name: m.name || id, ...m }))
+              : [],
+          }));
+          setProviders(normalized);
+        }
+      })
+      .catch(() => {});
+  }, []);
   useEffect(() => { scrollToBottom(); }, [messages, streamingText]);
   useEffect(() => { inputRef.current?.focus(); }, [activeId]);
 
@@ -79,6 +107,12 @@ export default function ChatView() {
   async function selectSession(id) {
     setActiveId(id);
     setStreamingText('');
+    const session = sessions.find(s => s.id === id);
+    if (session) {
+      setSelectedAgent(session.agent || 'build');
+      setSelectedProvider(session.model?.providerID || '');
+      setSelectedModel(session.model?.id || '');
+    }
     try {
       const msgs = await api.opencode.getMessages(id, 50);
       setMessages(Array.isArray(msgs) ? msgs : []);
@@ -117,21 +151,15 @@ export default function ChatView() {
       case 'new':
       case 'clear':
         setStreamingText('');
-        const newS = await api.opencode.createSession(`Chat ${new Date().toLocaleString()}`);
-        setSessions(prev => [newS, ...prev]);
-        setActiveId(newS.id);
-        setMessages([{
-          info: { role: 'assistant' },
-          parts: [{ type: 'text', text: '✅ Nueva sesión creada. ¿En qué puedo ayudarte?' }],
-        }]);
+        setShowNewSessionDialog(true);
         return;
 
       case 'models':
         setStreamingText('');
         try {
-          const config = await api.opencode.getConfig();
+          const data = await api.opencode.configProviders();
           let text = '**Modelos disponibles**\n\n';
-          if (config?.providers?.length > 0) {
+          if (data?.providers?.length > 0) {
             for (const p of config.providers) {
               text += `*${p.name || p.id}*\n`;
               if (p.models?.length > 0) {
@@ -158,6 +186,33 @@ export default function ChatView() {
         }
         return;
 
+      case 'agents':
+        setStreamingText('');
+        try {
+          const list = await api.opencode.agents();
+          let text = '**Agentes disponibles**\n\n';
+          if (Array.isArray(list) && list.length > 0) {
+            for (const a of list) {
+              text += `• **${a.name || a.id}**`;
+              if (a.description) text += ` — ${a.description}`;
+              if (a.mode) text += ` (_${a.mode}_)`;
+              text += '\n';
+            }
+          } else {
+            text += 'No hay agentes configurados. Usa `opencode agent create` para crear uno.';
+          }
+          setMessages(prev => [...prev, {
+            info: { role: 'assistant' },
+            parts: [{ type: 'text', text }],
+          }]);
+        } catch {
+          setMessages(prev => [...prev, {
+            info: { role: 'assistant' },
+            parts: [{ type: 'text', text: '❌ No se pudieron obtener los agentes.' }],
+          }]);
+        }
+        return;
+
       case 'compact':
       case 'summarize':
         const compactResult = await api.opencode.summarizeSession(activeId);
@@ -176,6 +231,22 @@ export default function ChatView() {
           parts: fwdResult?.parts || [{ type: 'text', text: fwdResult?.text || `Comando /${cmd} ejecutado` }],
         }]);
     }
+  }
+
+  async function handleDeleteSession(sessionId) {
+    if (!confirm('¿Eliminar esta conversación?')) return;
+    try {
+      await api.opencode.deleteSession(sessionId);
+      setSessions(prev => prev.filter(s => s.id !== sessionId));
+      if (activeId === sessionId) {
+        setActiveId(null);
+        setMessages([]);
+        setStreamingText('');
+        setSelectedAgent('build');
+        setSelectedProvider('');
+        setSelectedModel('');
+      }
+    } catch {}
   }
 
   async function handleSend(e) {
@@ -208,7 +279,8 @@ export default function ChatView() {
           parts: result?.parts || [{ type: 'text', text: result?.text || '✅ Ejecutado' }],
         }]);
       } else {
-        const result = await api.opencode.sendMessage(activeId, text);
+        const result = await api.opencode.sendMessage(activeId, text, selectedAgent, selectedProvider, selectedModel);
+        if (result?.agent) setSelectedAgent(result.agent);
         setStreamingText('');
         setMessages(prev => [...prev, {
           info: { role: 'assistant' },
@@ -226,6 +298,18 @@ export default function ChatView() {
     }
   }
 
+  const selectStyle = {
+    background: colors.background.surface,
+    border: `1px solid ${colors.border.light}`,
+    borderRadius: '6px',
+    color: colors.text.primary,
+    fontSize: '0.8rem',
+    padding: '0.25rem 0.5rem',
+    cursor: 'pointer',
+    outline: 'none',
+    maxWidth: '180px',
+  };
+
   if (loading) {
     return (
       <div style={{
@@ -241,7 +325,7 @@ export default function ChatView() {
   }
 
   return (
-    <div style={{
+    <><div style={{
       display: 'flex',
       height: '100%',
       background: colors.background.base,
@@ -262,7 +346,7 @@ export default function ChatView() {
           <GlassButton
             variant="primary"
             style={{ width: '100%' }}
-            onClick={() => handleSlashCommand('new')}
+            onClick={() => setShowNewSessionDialog(true)}
           >
             ➕ Nueva conversación
           </GlassButton>
@@ -322,7 +406,21 @@ export default function ChatView() {
                 }}
                 title={session.title}
               >
-                💬 {session.title}
+                <div style={{ display: 'flex', alignItems: 'center', gap: spacing.sm, overflow: 'hidden' }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>💬 {session.title}</span>
+                  {session.agent && session.agent !== 'build' && (
+                    <span style={{
+                      fontSize: '0.65rem',
+                      background: 'rgba(59, 130, 246, 0.15)',
+                      color: '#93c5fd',
+                      padding: '1px 5px',
+                      borderRadius: '4px',
+                      flexShrink: 0,
+                    }}>
+                      {session.agent}
+                    </span>
+                  )}
+                </div>
               </button>
             ))}
         </div>
@@ -354,7 +452,7 @@ export default function ChatView() {
               </p>
               <GlassButton
                 variant="primary"
-                onClick={() => handleSlashCommand('new')}
+                onClick={() => setShowNewSessionDialog(true)}
               >
                 ➕ Nueva sesión
               </GlassButton>
@@ -362,6 +460,74 @@ export default function ChatView() {
           </div>
         ) : (
           <>
+            {/* Session Header */}
+            <div style={{
+              padding: `${spacing.md} ${spacing.xl}`,
+              borderBottom: `1px solid ${colors.border.light}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: spacing.sm,
+              background: glassmorphism.glass.background,
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: '0.9rem', fontWeight: 600, color: colors.text.primary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {sessions.find(s => s.id === activeId)?.title || 'Chat'}
+                </span>
+                <button
+                  onClick={() => handleDeleteSession(activeId)}
+                  title="Eliminar conversación"
+                  style={{
+                    background: 'rgba(239, 68, 68, 0.1)',
+                    border: '1px solid rgba(239, 68, 68, 0.2)',
+                    color: '#fca5a5',
+                    cursor: 'pointer',
+                    borderRadius: '6px',
+                    padding: '0.35rem 0.75rem',
+                    fontSize: '0.8rem',
+                    fontWeight: 500,
+                    flexShrink: 0,
+                  }}
+                >
+                  🗑️ Eliminar
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: spacing.md, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.75rem', color: colors.text.tertiary, fontWeight: 500 }}>Agente:</span>
+                <select
+                  value={selectedAgent}
+                  onChange={async (e) => {
+                    const val = e.target.value;
+                    setSelectedAgent(val);
+                    await api.opencode.updateSession(activeId, { agent: val }).catch(() => {});
+                  }}
+                  style={selectStyle}
+                >
+                  {agentsList.length === 0 && <option value="build">build</option>}
+                  {agentsList.map(a => (
+                    <option key={a.id || a.name} value={a.id || a.name}>{a.name || a.id}</option>
+                  ))}
+                </select>
+                <span style={{ fontSize: '0.75rem', color: colors.text.tertiary, fontWeight: 500 }}>Modelo:</span>
+                <select
+                  value={`${selectedProvider}/${selectedModel}`}
+                  onChange={async (e) => {
+                    const val = e.target.value;
+                    const [prov, mod] = val.split('/');
+                    setSelectedProvider(prov);
+                    setSelectedModel(mod);
+                    await api.opencode.updateSession(activeId, { providerID: prov, modelID: mod }).catch(() => {});
+                  }}
+                  style={selectStyle}
+                >
+                  <option value="/">— Default —</option>
+                  {providers.map(p => (p.models || []).map(m => (
+                    <option key={`${p.id}/${m.id}`} value={`${p.id}/${m.id}`}>
+                      {p.name || p.id} / {m.name || m.id}
+                    </option>
+                  )))}
+                </select>
+              </div>
+            </div>
             {/* Messages */}
             <div style={{
               flex: 1,
@@ -396,7 +562,27 @@ export default function ChatView() {
                     }}
                   >
                     <div className="markdown">
-                      {msg.parts?.[0]?.text || ''}
+                      {msg.parts?.map((p, j) => {
+                        if (p.type === 'text') {
+                          return <span key={j} style={{ whiteSpace: 'pre-wrap' }}>{p.text}</span>;
+                        }
+                        if (p.type === 'reasoning') {
+                          return (
+                            <details key={j} style={{ marginBottom: '0.5rem' }}>
+                              <summary style={{ cursor: 'pointer', color: '#94a3b8', fontSize: '0.85rem', userSelect: 'none' }}>
+                                🧠 Razonamiento
+                              </summary>
+                              <div style={{ color: '#94a3b8', fontSize: '0.85rem', padding: '0.5rem', borderLeft: '2px solid #334155', marginTop: '0.25rem', lineHeight: '1.5', whiteSpace: 'pre-wrap' }}>
+                                {p.text}
+                              </div>
+                            </details>
+                          );
+                        }
+                        if (p.type === 'tool_use') {
+                          return <div key={j} style={{ color: '#60a5fa', fontSize: '0.85rem', padding: '0.25rem 0' }}>🔧 Usando: {p.name}</div>;
+                        }
+                        return null;
+                      })}
                     </div>
                   </div>
                 </div>
@@ -513,5 +699,102 @@ export default function ChatView() {
         )}
       </div>
     </div>
-  );
+
+    {/* New Session Dialog */}
+      {showNewSessionDialog && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          background: 'rgba(0,0,0,0.6)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+        }} onClick={() => setShowNewSessionDialog(false)}>
+          <div style={{
+            background: colors.background.surface,
+            border: `1px solid ${colors.border.light}`,
+            borderRadius: '12px',
+            padding: spacing.xl,
+            width: '400px',
+            maxWidth: '90vw',
+          }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ color: colors.text.primary, margin: `0 0 ${spacing.lg}`, fontSize: '1.1rem' }}>
+              Nueva conversación
+            </h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: spacing.md, marginBottom: spacing.lg }}>
+              <div>
+                <label style={{ color: colors.text.tertiary, fontSize: '0.8rem', display: 'block', marginBottom: spacing.sm }}>
+                  Agente
+                </label>
+                <select
+                  value={newDialogAgent}
+                  onChange={e => setNewDialogAgent(e.target.value)}
+                  style={{ ...selectStyle, width: '100%', maxWidth: '100%', padding: '0.5rem' }}
+                >
+                  {agentsList.length === 0 && <option value="build">build (default)</option>}
+                  {agentsList.map(a => (
+                    <option key={a.id || a.name} value={a.id || a.name}>{a.name || a.id}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ color: colors.text.tertiary, fontSize: '0.8rem', display: 'block', marginBottom: spacing.sm }}>
+                  Modelo
+                </label>
+                <select
+                  value={`${newDialogProvider}/${newDialogModel}`}
+                  onChange={e => {
+                    const [prov, mod] = e.target.value.split('/');
+                    setNewDialogProvider(prov);
+                    setNewDialogModel(mod);
+                  }}
+                  style={{ ...selectStyle, width: '100%', maxWidth: '100%', padding: '0.5rem' }}
+                >
+                  <option value="/">— Default —</option>
+                  {providers.map(p => (p.models || []).map(m => (
+                    <option key={`${p.id}/${m.id}`} value={`${p.id}/${m.id}`}>
+                      {p.name || p.id} / {m.name || m.id}
+                    </option>
+                  )))}
+                </select>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: spacing.md, justifyContent: 'flex-end' }}>
+              <GlassButton variant="secondary" onClick={() => setShowNewSessionDialog(false)}>
+                Cancelar
+              </GlassButton>
+              <GlassButton variant="primary" onClick={async () => {
+                try {
+                  const newS = await api.opencode.createSession(
+                    `Chat ${new Date().toLocaleString()}`,
+                    newDialogAgent || undefined,
+                    newDialogProvider || undefined,
+                    newDialogModel || undefined,
+                  );
+                  setSessions(prev => [newS, ...prev]);
+                  setActiveId(newS.id);
+                  setSelectedAgent(newDialogAgent || 'build');
+                  setSelectedProvider(newDialogProvider);
+                  setSelectedModel(newDialogModel);
+                  setMessages([{
+                    info: { role: 'assistant' },
+                    parts: [{ type: 'text', text: '✅ Nueva sesión creada. ¿En qué puedo ayudarte?' }],
+                  }]);
+                  setShowNewSessionDialog(false);
+                } catch (err) {
+                  setMessages(prev => [...prev, {
+                    info: { role: 'assistant' },
+                    parts: [{ type: 'text', text: `❌ Error: ${err.message}` }],
+                  }]);
+                  setShowNewSessionDialog(false);
+                }
+              }}>
+                Crear
+              </GlassButton>
+            </div>
+          </div>
+        </div>
+      )}
+  </>);
 }

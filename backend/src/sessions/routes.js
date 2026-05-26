@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import * as opencode from '../lib/opencode-client.js';
+import * as chatStore from '../lib/chat-store.js';
 
 const router = Router();
 
@@ -14,8 +15,9 @@ router.get('/health', async (req, res) => {
 
 router.post('/session', async (req, res) => {
   try {
-    const { title } = req.body;
-    const session = await opencode.createSession(title);
+    const { title, agent, providerID, modelID } = req.body;
+    const session = await opencode.createSession(title, agent, providerID, modelID);
+    chatStore.saveSession(session.id, session.title || title, agent || session.agent, modelID || session.model?.id, providerID || session.model?.providerID);
     res.status(201).json(session);
   } catch (err) {
     res.status(502).json({ error: 'Error creando sesión', detail: err.message });
@@ -25,9 +27,13 @@ router.post('/session', async (req, res) => {
 router.get('/sessions', async (req, res) => {
   try {
     const sessions = await opencode.listSessions();
+    for (const s of sessions) {
+      chatStore.saveSession(s.id, s.title, s.agent, s.model?.id, s.model?.providerID);
+    }
     res.json(sessions);
-  } catch (err) {
-    res.status(502).json({ error: 'Error listando sesiones', detail: err.message });
+  } catch {
+    const local = chatStore.getLocalSessions();
+    res.json(local);
   }
 });
 
@@ -35,25 +41,46 @@ router.get('/session/:id', async (req, res) => {
   try {
     const session = await opencode.getSession(req.params.id);
     res.json(session);
-  } catch (err) {
-    res.status(502).json({ error: 'Error obteniendo sesión', detail: err.message });
+  } catch {
+    const local = chatStore.getLocalSession(req.params.id);
+    if (local) return res.json(local);
+    res.status(502).json({ error: 'Error obteniendo sesión' });
   }
 });
 
 router.delete('/session/:id', async (req, res) => {
   try {
-    const data = await opencode.deleteSession(req.params.id);
-    res.json(data);
-  } catch (err) {
-    res.status(502).json({ error: 'Error eliminando sesión', detail: err.message });
+    await opencode.deleteSession(req.params.id).catch(() => {});
+  } catch {
+    console.log('Session not found in opencode-core, deleting locally');
   }
+  chatStore.deleteLocalSession(req.params.id);
+  res.json({ success: true });
 });
 
 router.post('/session/:id/message', async (req, res) => {
+  const { text, agent: reqAgent, providerID, modelID } = req.body;
+  if (!text) return res.status(400).json({ error: 'text es requerido' });
+  const sessionId = req.params.id;
+
+  const localSession = chatStore.getLocalSession(sessionId);
+  const agent = reqAgent || localSession?.agent || 'build';
+
+  if (providerID || modelID) {
+    chatStore.saveSession(sessionId, undefined, undefined, modelID, providerID);
+  }
+
+  chatStore.saveMessage(sessionId, {
+    info: { role: 'user', id: `${Date.now()}-user`, time: { created: Date.now() } },
+    parts: [{ type: 'text', text }],
+  });
+
   try {
-    const { text, agent } = req.body;
-    if (!text) return res.status(400).json({ error: 'text es requerido' });
-    const result = await opencode.sendMessage(req.params.id, text, agent);
+    const result = await opencode.sendMessage(sessionId, text, agent);
+    if (result?.agent) {
+      chatStore.saveSession(sessionId, undefined, result.agent);
+    }
+    chatStore.saveMessage(sessionId, result);
     res.json(result);
   } catch (err) {
     res.status(502).json({ error: 'Error enviando mensaje', detail: err.message });
@@ -61,12 +88,13 @@ router.post('/session/:id/message', async (req, res) => {
 });
 
 router.get('/session/:id/messages', async (req, res) => {
+  const limit = parseInt(req.query.limit) || 10;
   try {
-    const limit = parseInt(req.query.limit) || 10;
     const messages = await opencode.getSessionMessages(req.params.id, limit);
     res.json(messages);
-  } catch (err) {
-    res.status(502).json({ error: 'Error obteniendo mensajes', detail: err.message });
+  } catch {
+    const local = chatStore.getLocalMessages(req.params.id, limit);
+    res.json(local);
   }
 });
 
@@ -117,6 +145,40 @@ router.get('/config', async (req, res) => {
     res.json(config);
   } catch (err) {
     res.status(502).json({ error: 'Error obteniendo config', detail: err.message });
+  }
+});
+
+router.get('/config/providers', async (req, res) => {
+  try {
+    const data = await opencode.getConfigProviders();
+    res.json(data);
+  } catch (err) {
+    res.status(502).json({ error: 'Error obteniendo providers', detail: err.message });
+  }
+});
+
+router.get('/agents', async (req, res) => {
+  try {
+    const agents = await opencode.getAgents();
+    res.json(agents);
+  } catch (err) {
+    res.status(502).json({ error: 'Error listando agentes', detail: err.message });
+  }
+});
+
+router.patch('/session/:id', async (req, res) => {
+  const sessionId = req.params.id;
+  const { title, agent, providerID, modelID } = req.body;
+
+  chatStore.saveSession(sessionId, title, agent, modelID, providerID);
+
+  try {
+    const result = await opencode.updateSession(sessionId, { title, agent, providerID, modelID });
+    return res.json(result);
+  } catch {
+    const local = chatStore.getLocalSession(sessionId);
+    if (local) return res.json(local);
+    res.status(502).json({ error: 'Error actualizando sesión' });
   }
 });
 

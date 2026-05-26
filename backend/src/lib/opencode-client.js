@@ -33,8 +33,12 @@ export async function health() {
   return data;
 }
 
-export async function createSession(title) {
-  const { data } = await client.post('/session', { title: title || 'Omni Task' });
+export async function createSession(title, agent, providerID, modelID) {
+  const body = { title: title || 'Omni Task' };
+  if (agent) body.agent = agent;
+  if (providerID) body.providerID = providerID;
+  if (modelID) body.modelID = modelID;
+  const { data } = await client.post('/session', body);
   return data;
 }
 
@@ -117,5 +121,20 @@ export async function listCommands() {
 
 export async function getConfig() {
   const { data } = await client.get('/config');
+  return data;
+}
+
+export async function getConfigProviders() {
+  const { data } = await client.get('/config/providers');
+  return data;
+}
+
+export async function getAgents() {
+  const { data } = await client.get('/agent');
+  return data;
+}
+
+export async function updateSession(sessionId, updates) {
+  const { data } = await client.patch(`/session/${sessionId}`, updates);
   return data;
 }

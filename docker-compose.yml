@@ -7,7 +7,7 @@ services:
       dockerfile: Dockerfile
     container_name: omni-opencode-core
     volumes:
-      - ./data/opencode:/root/.config/opencode
+      - ./opencode/opencode.json:/root/.config/opencode/opencode.json
       - ./workspace:/workspace
     environment:
       - OPENCODE_SERVER_PASSWORD=${OPENCODE_PASSWORD}

@@ -12,6 +12,7 @@ import MemoryView from './memory/MemoryView';
 import DocAnalyzer from './vision/DocAnalyzer';
 import ChatView from './chat/ChatView';
 import SettingsPage from './settings/SettingsPage';
+import VideoTab from './video/VideoTab';
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem('token');
@@ -40,6 +41,7 @@ export default function App() {
           <Route path="memory" element={<MemoryView />} />
           <Route path="vision" element={<DocAnalyzer />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="video" element={<VideoTab />} />
         </Route>
       </Routes>
     </BrowserRouter>

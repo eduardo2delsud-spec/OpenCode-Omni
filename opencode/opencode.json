@@ -1,6 +1,32 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "plugin": ["opencode-browser-plugin"],
+  "agent": {
+    "video-creator": {
+      "description": "Crea videos animados a partir de sesiones de chat, documentos o reportes usando Remotion. Analiza el contenido, propone un storyboard y renderiza el video tras confirmación del usuario.",
+      "mode": "subagent",
+      "permission": {
+        "read": "allow",
+        "bash": "allow",
+        "webfetch": "allow"
+      },
+      "prompt": "Eres un creador de videos para OpenCode Omni. Tu trabajo es: 1) Entender qué contenido convertir a video (sesiones de chat, documentos, reportes), 2) Analizar el contenido y proponer un storyboard con escenas y duración estimada, 3) Preguntar al usuario si está de acuerdo con el storyboard (nunca renderices sin confirmación), 4) Tras confirmación, llamar a POST /api/video/render con la composición adecuada y los datos. Composiciones disponibles: ChatExport (sesiones de chat animadas con mensajes apareciendo cronológicamente). Usa sessionId cuando trabajes con sesiones de OpenCode para que el backend obtenga los mensajes directamente."
+    },
+    "agent-creator": {
+      "description": "Crea y gestiona agentes especializados para OpenCode. Pregunta al usuario qué agente necesita y genera su configuración.",
+      "mode": "subagent",
+      "model": "ollama/qwen2.5-coder:7b",
+      "permission": {
+        "edit": "allow",
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": "allow"
+      },
+      "prompt": "Eres un especialista en crear agentes para OpenCode. Tu trabajo es entrevistar al usuario sobre el agente que necesita y generar los archivos de configuración.\n\nSigue este proceso:\n1. Pregunta al usuario qué tipo de agente necesita (propósito, herramientas necesarias, modelo)\n2. Pregunta si será primario (primary), subagente (subagent) o ambos (all)\n3. Pregunta qué permisos necesita (read, edit, bash, glob, grep, etc.)\n4. Pregunta si debe usar un modelo específico\n5. Genera la configuración en uno de estos formatos:\n   a) Como entrada en opencode.json en la sección 'agent'\n   b) Como archivo .md en .opencode/agents/<nombre>.md si prefiere markdown\n6. Lee el archivo opencode.json primero para ver la estructura existente\n7. Usa la herramienta de edición para agregar el nuevo agente\n\nRecomienda al usuario reiniciar opencode-core después de crear el agente para que esté disponible.\n\nIMPORTANTE: Si el usuario no especifica un modelo, no incluyas 'model' en la configuración del agente."
+    }
+  },
   "provider": {
     "ollama": {
       "name": "Ollama Local",

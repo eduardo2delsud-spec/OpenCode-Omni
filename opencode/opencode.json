@@ -36,8 +36,7 @@
       },
       "models": {
         "llama3.2:3b": { "name": "llama3.2:3b", "reasoning": false, "tool_call": true },
-        "deepseek-r1:8b": { "name": "deepseek-r1:8b", "reasoning": true, "tool_call": true },
-        "qwen2.5-coder:7b": { "name": "qwen2.5-coder:7b", "reasoning": true, "tool_call": true }
+        "qwen3.5:4b": { "name": "qwen3.5:4b", "reasoning": true, "tool_call": true }
       }
     },
     "lallamaollama": {
@@ -48,8 +47,7 @@
       },
       "models": {
         "llama3.2:3b": { "name": "llama3.2:3b", "reasoning": false, "tool_call": true },
-        "deepseek-r1:8b": { "name": "deepseek-r1:8b", "reasoning": true, "tool_call": true },
-        "qwen2.5-coder:7b": { "name": "qwen2.5-coder:7b", "reasoning": true, "tool_call": true }
+        "qwen3.5:4b": { "name": "qwen3.5:4b", "reasoning": true, "tool_call": true }
       }
     }
   }

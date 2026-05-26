@@ -42,11 +42,13 @@ export async function createSession(title, agent, providerID, modelID) {
   return data;
 }
 
-export async function sendMessage(sessionId, text, agent) {
+export async function sendMessage(sessionId, text, agent, providerID, modelID) {
   const body = {
     parts: [{ type: 'text', text }],
   };
   if (agent) body.agent = agent;
+  if (providerID) body.providerID = providerID;
+  if (modelID) body.modelID = modelID;
   const { data } = await client.post(`/session/${sessionId}/message`, body);
   return data;
 }

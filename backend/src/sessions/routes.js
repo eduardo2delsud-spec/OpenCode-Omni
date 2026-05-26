@@ -76,7 +76,7 @@ router.post('/session/:id/message', async (req, res) => {
   });
 
   try {
-    const result = await opencode.sendMessage(sessionId, text, agent);
+    const result = await opencode.sendMessage(sessionId, text, agent, providerID, modelID);
     if (result?.agent) {
       chatStore.saveSession(sessionId, undefined, result.agent);
     }
